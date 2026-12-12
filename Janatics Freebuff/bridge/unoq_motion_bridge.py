@@ -58,6 +58,7 @@ RELAY_BASE = 10
 N_RELAY = 8
 PWM_BASE = 20
 N_PWM = 0          # the relay module owns D3 D5 D6, so there is no PWM now
+LED_INDEX = 30     # M42 P30 S<mode>: 0 off, 1 heartbeat, 2 working, 3 error
 
 log = logging.getLogger("unoq-bridge")
 
@@ -79,6 +80,7 @@ class Mcu:
     def pwm(self, index: int, value: int) -> None: ...
     def servo(self, degrees: int) -> None: ...
     def home(self, mask: int) -> None: ...
+    def led(self, mode: int) -> None: ...
 
 
 class RouterMcu(Mcu):
@@ -150,6 +152,11 @@ class RouterMcu(Mcu):
         reply = str(self._call("home", int(mask)))
         if not reply.startswith("ok"):
             raise McuOffline(f"home rejected: {reply}")
+
+    def led(self, mode: int) -> None:
+        reply = str(self._call("set_led", int(mode)))
+        if not reply.startswith("ok"):
+            raise McuOffline(f"led {mode} rejected: {reply}")
 
 
 class McuOffline(RuntimeError):
@@ -339,6 +346,9 @@ class SerialMcu(Mcu):
     def pwm(self, index: int, value: int) -> None:
         raise McuOffline("PWM channels live on the UNO Q; the Mega sketch has none")
 
+    def led(self, mode: int) -> None:
+        raise McuOffline("the status LED lives on the UNO Q; the Mega sketch has none")
+
     def servo(self, degrees: int) -> None:
         reply = self._query(f"SV {int(degrees)}")
         if not reply.startswith("ok"):
@@ -365,9 +375,10 @@ class MockMcu(Mcu):
         self._enabled = True
         self._pins: dict[int, bool] = {}
         self._outputs: dict[int, bool] = {i: False for i in range(8)}
-        self._relays: dict[int, bool] = {i: False for i in range(5)}
+        self._relays: dict[int, bool] = {i: False for i in range(N_RELAY)}
         self._pwm: dict[int, int] = {i: 0 for i in range(3)}
         self._servo = 15
+        self._led = 0
 
     def move(self, steps: list[int], rate_steps_s: int) -> str:
         with self._lock:
@@ -435,6 +446,10 @@ class MockMcu(Mcu):
             raise McuOffline(f"pwm {index} out of range 0..{N_PWM - 1}")
         with self._lock:
             self._pwm[int(index)] = max(0, min(255, int(value)))
+
+    def led(self, mode: int) -> None:
+        with self._lock:
+            self._led = max(0, min(3, int(mode)))
 
     def servo(self, degrees: int) -> None:
         with self._lock:
@@ -663,6 +678,7 @@ class GrblSession:
             0..7    valve / MOSFET output on the MCU
             10..17  relay channel 0..7 (the module inverts: LOW means on)
             20..22  PWM channel 0..2 (none: the firmware answers "err")
+            30      status LED mode: 0 off, 1 heartbeat, 2 working, 3 error
         Anything else is refused, so a wrong pin can never switch a relay.
         """
         index = int(self._value(words, "P", -1.0))
@@ -678,6 +694,10 @@ class GrblSession:
                 level = max(0, min(255, int(round(value))))
                 await self._call(self.mcu.pwm, index - PWM_BASE, level)
                 log.info("pwm %d -> %d/255", index - PWM_BASE, level)
+            elif index == LED_INDEX:
+                mode = max(0, min(3, int(round(value))))
+                await self._call(self.mcu.led, mode)
+                log.info("led -> %d", mode)
             elif 0 <= index < 8:
                 await self._call(self.mcu.output, index, value >= 128.0)
                 log.info("output %d -> %s", index, value >= 128.0)

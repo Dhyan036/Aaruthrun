@@ -145,6 +145,22 @@ cp /home/arduino/janatics/firmware/unoq6/unoq6.ino \
 Symptom when this is missing: the bridge answers `set_relay` / `set_output`
 with `method ... not available (2)` and `M42` returns `error:20`.
 
+### Status LED
+
+The built-in LED of the UNO Q shows the machine status, so a link loss is
+visible without the HMI. The sketch runs the blink pattern and the HMI sends
+`M42 P30 S<mode>` (bridge: `set_led(mode)`):
+
+| Mode | LED | Meaning |
+| :--- | :--- | :--- |
+| 0 | off | idle LED off |
+| 1 | one short blink every 2 s | heartbeat: Marlin and GRBL are READY |
+| 2 | fast blink | the machine is working |
+| 3 | three blinks, then a pause | error, alarm, E-stop, or a board link lost |
+
+The mode comes from `state_machine._sync_status_led()` and is resent every
+10 s. The LED stays on mode 3 until you acknowledge the alarm and reset.
+
 ### UNO Q RPC methods (`unoq6` 2.1)
 
 | Method | Reply |

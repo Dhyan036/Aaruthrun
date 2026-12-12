@@ -5,7 +5,15 @@
  * over the Arduino Router Bridge (MessagePack-RPC).  The Linux side runs
  * `bridge/unoq_motion_bridge.py`, which speaks GRBL to the JANATICS HMI.
  *
- * Firmware version: 2.3  (see `version()`)
+ * Firmware version: 2.4  (see `version()`)
+ *
+ * Changes in 2.4
+ *   - the built-in LED of the UNO Q shows the machine status, so a link loss
+ *     or an error is visible without the HMI:
+ *       0 = off, 1 = heartbeat (links up, idle), 2 = fast blink (working),
+ *       3 = triple blink (error or a board link lost).
+ *     The HMI sets it with `M42 P30 S<mode>`; the sketch runs the pattern.
+ *     Seen on the bridge as `set_led(mode)`.
  *
  * Changes in 2.3
  *   - the relay module is an 8-channel board on D2..D9 and its inputs are
@@ -70,6 +78,7 @@
  *   set_output(idx,on) -> "ok" | "err"
  *   outputs()     -> "0,1,0,..."  (eight states)
  *   set_relay(idx,on)  -> "ok" | "err"   (idx 0..7, active LOW hardware)
+ *   set_led(mode)      -> "ok"   (0 off, 1 heartbeat, 2 working, 3 error)
  *   set_pwm(idx,value) -> "err"     (no PWM channel on 2.3)
  *   home(mask)    -> "ok" | "busy"  (home the axes in the mask)
  *   version()     -> "unoq6 2.3 axes=7 out=8 relay=8 pwm=0 limits=0x.."
@@ -83,7 +92,7 @@
 #define N_OUT 8
 #define N_RELAY 8
 #define N_PWM 0
-#define FW_VERSION "2.3"
+#define FW_VERSION "2.4"
 
 /* The relays own D2..D9, so the fallback step engine keeps off that range.
    In this cell the steppers are driven by the Marlin / GRBL boards, so
@@ -193,6 +202,33 @@ static void setRelay(uint8_t idx, bool on) {
   if (idx >= N_RELAY) return;
   g_relay[idx] = on;
   digitalWrite(RELAY_PINS[idx], RELAY_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+/* ---- status LED --------------------------------------------------- */
+/* The built-in LED of the UNO Q is active LOW.  The HMI picks one of four
+   modes and the sketch runs the pattern, so it keeps blinking while the
+   HMI is busy and it also shows a link loss. */
+static const bool LED_ACTIVE_LOW = true;
+static uint8_t g_led_mode = 1;          /* heartbeat after boot */
+
+static void ledWrite(bool on) {
+  digitalWrite(LED_BUILTIN, LED_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+static void ledEngine() {
+  uint32_t t = millis();
+  bool on = false;
+  switch (g_led_mode) {
+    case 0:  on = false; break;                                   /* off */
+    case 1:  on = (t % 2000) < 60; break;                         /* heartbeat */
+    case 2:  on = (t % 200) < 100; break;                         /* working */
+    case 3:  on = (t % 1500) < 120 ||                             /* error: */
+                  (t % 1500) >= 240 && (t % 1500) < 360 ||        /* three   */
+                  (t % 1500) >= 480 && (t % 1500) < 600;          /* blinks  */
+             break;
+    default: on = false; break;
+  }
+  ledWrite(on);
 }
 
 static void setPwm(uint8_t idx, uint16_t value) {
@@ -463,6 +499,14 @@ static String rpc_set_pwm(int idx, int value) {
   return "ok";
 }
 
+static String rpc_set_led(int mode) {
+  if (mode < 0) mode = 0;
+  if (mode > 3) mode = 3;
+  g_led_mode = (uint8_t)mode;
+  ledEngine();
+  return "ok";
+}
+
 static String rpc_outputs() {
   String s;
   for (uint8_t i = 0; i < N_OUT; i++) {
@@ -519,6 +563,9 @@ void setup() {
     /* No pinMode here: analogWrite() sets up the PWM pin on this core. */
     setPwm(i, 0);
   }
+  pinMode(LED_BUILTIN, OUTPUT);
+  g_led_mode = 1;
+  ledWrite(false);             /* LED off until loop() starts the pattern */
   pinMode(EN_PIN, OUTPUT);
   setEnable(true);
   for (uint8_t i = 0; i < N_AXES; i++) { g_pos[i] = 0; g_tgt[i] = 0; }
@@ -533,6 +580,7 @@ void setup() {
   Bridge.provide_safe("limits", rpc_limits);
   Bridge.provide_safe("set_output", rpc_set_output);
   Bridge.provide_safe("set_relay", rpc_set_relay);
+  Bridge.provide_safe("set_led", rpc_set_led);
   Bridge.provide_safe("set_pwm", rpc_set_pwm);
   Bridge.provide_safe("outputs", rpc_outputs);
   Bridge.provide_safe("home", rpc_home);
@@ -546,6 +594,7 @@ void loop() {
   }
   stepEngine();
   homeEngine();
+  ledEngine();
 
   /* The sketch thread may outrank the Bridge thread.  If it does, the router
      socket is not read and status calls time out during a long move, so give

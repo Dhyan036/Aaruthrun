@@ -253,6 +253,8 @@ class MachineEngine:
         self._monitor_task: asyncio.Task[None] | None = None
         self._running_stop_flag = False
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._led_mode: int | None = None
+        self._led_ts: float = 0.0
 
     def _on_alarm_event(self, event_type: str, alarm: ActiveAlarm) -> None:
         payload = alarm.to_dict()
@@ -423,11 +425,47 @@ class MachineEngine:
                     self.alarm_mgr.clear_code("CAMERA_LOST")
 
                 await self._sync_axes_positions()
+                await self._sync_status_led()
             except asyncio.CancelledError:
                 raise
             except Exception:
                 pass
             await asyncio.sleep(0.05)
+
+    async def _sync_status_led(self) -> None:
+        """Show the machine status on the UNO Q built-in LED.
+
+        0 = off, 1 = heartbeat (links up), 2 = working, 3 = error or a board
+        link lost.  The sketch runs the blink pattern, so this only sends a
+        command when the mode changes.  The LED reports on its own even when
+        the HMI page is closed.
+        """
+        if self.uno_q.status != ConnState.READY:
+            return
+        # The camera is a separate add-on, so it does not set the error pattern.
+        link_down = (
+            self.marlin.status != ConnState.READY
+            or self.grbl.status != ConnState.READY
+        )
+        if self.state in (MachineState.ESTOP, MachineState.ALARM) or link_down:
+            mode = 3
+        elif self.state == MachineState.RUNNING or self._moving_any():
+            mode = 2
+        else:
+            mode = 1
+        # Resend every 10 s: the MCU may have rebooted behind our back.
+        now = time.monotonic()
+        if mode == self._led_mode and now - self._led_ts < 10.0:
+            return
+        self._led_mode = mode
+        self._led_ts = now
+        with suppress(Exception):
+            await self.uno_q.send(f"M42 P30 S{mode}", timeout=2.0)
+
+    def _moving_any(self) -> bool:
+        with suppress(Exception):
+            return bool(self.marlin.is_moving() or self.grbl.is_moving())
+        return False
 
     async def _sync_axes_positions(self) -> None:
         marlin_pos: dict[str, float] = {}
