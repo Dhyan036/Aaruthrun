@@ -89,6 +89,10 @@ class AxisConfig(BaseModel):
     max_travel: float = Field(100.0, gt=0)
     min_travel: float = 0.0
     home_dir: int = -1
+    # Software direction invert. When true the value sent to the controller is
+    # the negative of the logical position, and the reported position is flipped
+    # back, so the motor turns the other way without a firmware change.
+    invert: bool = False
     home_feed: float = Field(1500.0, gt=0)
     speed_limits: SpeedLimits = Field(default_factory=SpeedLimits)
     sim_speed_scale: float = Field(1.0, gt=0)

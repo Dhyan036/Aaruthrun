@@ -70,6 +70,8 @@ class MarlinController(SerialController):
         self._moving = False
         self._held = False
         self._m112_triggered = False
+        self._watchdog_task: asyncio.Task[None] | None = None
+        self._ready_since: float = 0.0
 
         self._positions = {"X": 0.0, "Y": 0.0, "Z": 0.0, "E": 0.0}
         self._endstops: dict[str, bool] = {}
@@ -90,8 +92,41 @@ class MarlinController(SerialController):
         # Drain Marlin startup banner lines briefly without blocking indefinitely
         await self._drain_banner()
 
+    def _extra_tasks(self) -> tuple[asyncio.Task[None] | None, ...]:
+        return (self._watchdog_task,)
+
     async def _after_ready(self) -> None:
         self._m112_triggered = False
+        self._ready_since = time.time()
+        if self._watchdog_task is None or self._watchdog_task.done():
+            self._watchdog_task = asyncio.create_task(self._watchdog_loop(), name=f"{self.name}-watchdog")
+
+    async def _watchdog_loop(self) -> None:
+        """Drop and reconnect when the board behind the USB adapter stops answering.
+
+        The adapter stays open after the board is gone: writes are accepted and
+        no reply ever comes back. So ask for a temperature report and check that
+        the reply counter moved. A drop schedules the reconnect loop in the base
+        class, which keeps trying until the board answers again.
+        """
+        while not self._closing:
+            # A port that opens and never answers (no board behind the adapter)
+            # is retried slowly, so an empty socket does not flood the log.
+            short_link = time.time() - self._ready_since < 10.0
+            await asyncio.sleep(10.0 if short_link else 3.0)
+            if self.status != ConnState.READY:
+                continue
+            if self._reader is not None and self._reader.at_eof():
+                await self._handle_transport_drop("EOF from Marlin link")
+                continue
+            if not self._cmd_queue.empty():
+                continue  # a real command is in flight, never cut it short
+            before = self.last_rx_ts
+            with suppress(Exception):
+                await asyncio.wait_for(self.send("M105", timeout=2.0), timeout=3.0)
+            await asyncio.sleep(2.0)
+            if self.status == ConnState.READY and self.last_rx_ts == before:
+                await self._handle_transport_drop("Marlin stopped answering")
 
     def _on_transport_dropped(self, reason: str) -> None:
         self._moving = False

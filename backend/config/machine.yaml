@@ -81,7 +81,7 @@ axes:
     sim_speed_scale: 1.0
   transfer_x:
     # GRBL X -> slider 44
-    label: Linear Transfer Shuttle
+    label: Linear Slide One
     subsystem: transfer
     controller: grbl
     physical_axis: X
@@ -91,6 +91,7 @@ axes:
     max_travel: 620.0
     min_travel: 0.0
     home_dir: -1
+    invert: true          # direction reversed in software
     home_feed: 2400.0
     speed_limits:
       min_feed: 100.0

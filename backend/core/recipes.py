@@ -108,10 +108,7 @@ def validate_recipe_against_machine(recipe: Recipe, cfg: MachineConfig) -> list[
                     errors.append(f"Step {step.id}: unknown logical axis '{ax_name}'")
                     continue
                 ax_cfg = cfg.axes[ax_name]
-                if not (ax_cfg.min_travel <= pos <= ax_cfg.max_travel):
-                    errors.append(
-                        f"Step {step.id}: target {ax_name}={pos} outside [{ax_cfg.min_travel}, {ax_cfg.max_travel}]"
-                    )
+                # Travel limits are not checked: a program may command any value.
                 if feed is not None:
                     fval = float(feed)
                     if not (ax_cfg.speed_limits.min_feed <= fval <= ax_cfg.speed_limits.max_feed):

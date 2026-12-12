@@ -254,8 +254,8 @@ export const RecipeIoScreen: React.FC = () => {
             errs[idx] = `Unknown axis \"${t.axis}\"`;
             break;
           }
-          if (!Number.isFinite(t.to) || t.to < axCfg.min_travel || t.to > axCfg.max_travel) {
-            errs[idx] = `${axCfg.label} target out of bounds [${axCfg.min_travel}, ${axCfg.max_travel}]`;
+          if (!Number.isFinite(t.to)) {
+            errs[idx] = `${axCfg.label} target is not a number`;
             break;
           }
         }

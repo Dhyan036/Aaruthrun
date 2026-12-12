@@ -214,6 +214,7 @@ class MachineEngine:
         }
         self._motion_in_flight: bool = False
         self._position_confidence_lost: bool = True
+        self._last_alarm_raise_ts: dict[str, float] = {}
 
         # Cycle & batch progress
         self.current_step_id: int | None = None
@@ -370,7 +371,11 @@ class MachineEngine:
 
     async def _halt_for_fault(self, reason: str, *, alarm_code: str = "MOVE_TIMEOUT") -> None:
         self.last_error = reason
-        self.alarm_mgr.raise_alarm(alarm_code, reason)
+        # A link that keeps dropping and coming back must not create one alarm
+        # per drop, so raise the same code at most once every 20 s.
+        if time.time() - self._last_alarm_raise_ts.get(alarm_code, 0.0) >= 20.0:
+            self._last_alarm_raise_ts[alarm_code] = time.time()
+            self.alarm_mgr.raise_alarm(alarm_code, reason)
         self.logger.log_event("ERROR", "fault", alarm_code, reason)
         if self._cycle_task and not self._cycle_task.done():
             self._cycle_task.cancel()
@@ -486,7 +491,8 @@ class MachineEngine:
             moving = marlin_moving if ax_cfg.controller == "marlin" else grbl_moving
 
             if ax_cfg.physical_axis.upper() in src:
-                self.axes_state[ax_name]["pos"] = round(float(src[ax_cfg.physical_axis.upper()]), 3)
+                pos = self._physical_to_axis(ax_cfg, float(src[ax_cfg.physical_axis.upper()]))
+                self.axes_state[ax_name]["pos"] = round(pos, 3)
             if ctrl.status != ConnState.READY:
                 self.axes_state[ax_name]["state"] = "error"
             elif moving:
@@ -542,6 +548,20 @@ class MachineEngine:
 
         await self._sync_axes_positions()
 
+    @staticmethod
+    def _axis_to_physical(ax_cfg: Any, pos: float) -> float:
+        """Logical position -> value sent to the controller (sign flipped when inverted)."""
+        if getattr(ax_cfg, "invert", False):
+            return -pos
+        return pos
+
+    @staticmethod
+    def _physical_to_axis(ax_cfg: Any, pos: float) -> float:
+        """Value reported by the controller -> logical position (sign flipped when inverted)."""
+        if getattr(ax_cfg, "invert", False):
+            return -pos
+        return pos
+
     async def move_logical_axes(
         self,
         targets: dict[str, float],
@@ -560,15 +580,13 @@ class MachineEngine:
             if ax_name not in self.cfg.axes:
                 raise CommandRejectedError(f"Unknown logical axis '{ax_name}'")
             ax_cfg = self.cfg.axes[ax_name]
-            if not (ax_cfg.min_travel <= pos <= ax_cfg.max_travel):
-                raise CommandRejectedError(
-                    f"Target {ax_name}={pos} exceeds travel limits [{ax_cfg.min_travel}, {ax_cfg.max_travel}]"
-                )
+            # Travel limits are not enforced: the operator commands the full
+            # range on the real machine.
             effective_feed = max(ax_cfg.speed_limits.min_feed, min(ax_cfg.speed_limits.max_feed, effective_feed))
             if ax_cfg.controller == "marlin":
-                marlin_targets[ax_cfg.physical_axis.upper()] = pos
+                marlin_targets[ax_cfg.physical_axis.upper()] = self._axis_to_physical(ax_cfg, pos)
             else:
-                grbl_targets[ax_cfg.physical_axis.upper()] = pos
+                grbl_targets[ax_cfg.physical_axis.upper()] = self._axis_to_physical(ax_cfg, pos)
 
         self._motion_in_flight = True
         try:
@@ -726,10 +744,6 @@ class MachineEngine:
         ax_cfg = self.cfg.axes[axis]
         current = float(self.axes_state[axis]["pos"])
         target = current + float(delta)
-        if not (ax_cfg.min_travel <= target <= ax_cfg.max_travel):
-            raise CommandRejectedError(
-                f"Jog target {target:.2f} {ax_cfg.units} out of bounds [{ax_cfg.min_travel}, {ax_cfg.max_travel}]"
-            )
         use_feed = float(feed or ax_cfg.home_feed)
         await self.move_logical_axes({axis: target}, use_feed, wait=True)
         return {"axis": axis, "pos": self.axes_state[axis]["pos"]}
@@ -739,10 +753,6 @@ class MachineEngine:
         if axis not in self.cfg.axes:
             raise CommandRejectedError(f"Unknown axis '{axis}'")
         ax_cfg = self.cfg.axes[axis]
-        if not (ax_cfg.min_travel <= target <= ax_cfg.max_travel):
-            raise CommandRejectedError(
-                f"Target {target:.2f} {ax_cfg.units} out of bounds [{ax_cfg.min_travel}, {ax_cfg.max_travel}]"
-            )
         use_feed = float(feed or ax_cfg.home_feed)
         await self.move_logical_axes({axis: float(target)}, use_feed, wait=True)
         return {"axis": axis, "pos": self.axes_state[axis]["pos"]}

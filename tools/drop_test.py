@@ -171,11 +171,11 @@ async def run() -> int:
 
         before = await ws_positions()
         result["before"] = before
-        result["buttons"] = await cdp.js("window.__hmi.jogButtons('Linear Transfer Shuttle')")
+        result["buttons"] = await cdp.js("window.__hmi.jogButtons('Linear Slide One')")
 
         banners: list[tuple[float, str]] = []
         started = time.monotonic()
-        result["click"] = await cdp.js("window.__hmi.pressPlus('Linear Transfer Shuttle')")
+        result["click"] = await cdp.js("window.__hmi.pressPlus('Linear Slide One')")
         early_shot = None
         for _ in range(60):
             await asyncio.sleep(0.15)
@@ -192,7 +192,7 @@ async def run() -> int:
                     early_shot.write_bytes(base64.b64decode(data0))
         result["banners"] = banners
         result["banner_shot"] = str(early_shot) if early_shot else None
-        result["dom_position"] = await cdp.js("window.__hmi.axisPosition('Linear Transfer Shuttle')")
+        result["dom_position"] = await cdp.js("window.__hmi.axisPosition('Linear Slide One')")
 
         await asyncio.sleep(1.0)
         result["after"] = await ws_positions()
