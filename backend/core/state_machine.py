@@ -146,6 +146,12 @@ class MachineEngine:
             max_bytes=self.cfg.logging.serial_log_max_bytes,
             backup_count=self.cfg.logging.serial_log_backups,
         )
+        self.uno_q_log = SerialLogBuffer(
+            "uno_q",
+            serial_dir,
+            max_bytes=self.cfg.logging.serial_log_max_bytes,
+            backup_count=self.cfg.logging.serial_log_backups,
+        )
 
         self._event_listeners: list[Callable[[dict[str, Any]], Awaitable[None] | None]] = []
 
@@ -156,6 +162,7 @@ class MachineEngine:
             self.grbl: Controller = SimGrblController(
                 self.grbl_log, speed_multiplier=sim_speed_multiplier
             )
+            self.uno_q: Controller = self.grbl
             self.vision_src: SimVisionSource | MjpegVisionSource = SimVisionSource(self.cfg.vision)
         else:
             if self.cfg.controllers.marlin.enabled:
@@ -170,6 +177,14 @@ class MachineEngine:
                 self.grbl = DisabledController(
                     "grbl", "GRBL controller disabled in machine.yaml"
                 )
+            if self.cfg.controllers.uno_q.enabled:
+                self.uno_q = GrblController(
+                    self.cfg.controllers.uno_q, self.uno_q_log, name="uno_q"
+                )
+            else:
+                self.uno_q = DisabledController(
+                    "uno_q", "UNO Q relay bridge disabled in machine.yaml"
+                )
             self.vision_src = MjpegVisionSource(self.cfg.vision)
 
         self.marlin.set_callbacks(
@@ -181,7 +196,9 @@ class MachineEngine:
             on_fault=self._on_controller_fault,
         )
 
-        self.io = IOControllerBridge(self.cfg, self.marlin, self.grbl, sim_mode=self.sim_mode)
+        self.io = IOControllerBridge(
+            self.cfg, self.marlin, self.grbl, self.uno_q, sim_mode=self.sim_mode
+        )
         self.vision_pipeline = VisionPipeline()
         self.executor = SequenceExecutor(self)
         self.alarm_mgr = AlarmManager(on_alarm_event=self._on_alarm_event)
@@ -313,7 +330,7 @@ class MachineEngine:
     async def start_engine(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.vision_src.start()
-        await asyncio.gather(self.marlin.connect(), self.grbl.connect())
+        await asyncio.gather(self.marlin.connect(), self.grbl.connect(), self.uno_q.connect())
         await self.io.refresh_inputs()
 
         if self.io.inputs.get("estop"):
@@ -335,7 +352,7 @@ class MachineEngine:
             with suppress(asyncio.CancelledError):
                 await self._monitor_task
         self.vision_src.stop()
-        await asyncio.gather(self.marlin.close(), self.grbl.close())
+        await asyncio.gather(self.marlin.close(), self.grbl.close(), self.uno_q.close())
         self.logger.close()
 
     async def _on_controller_disconnect(self, controller_name: str) -> None:

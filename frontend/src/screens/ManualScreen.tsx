@@ -630,7 +630,7 @@ export const ManualScreen: React.FC = () => {
         </Panel>
       </div>
 
-      {/* UNO Q relay board (5 channels) and PWM driver (3 channels) */}
+      {/* UNO Q relay module (8 channels on D2..D9) and PWM (none on 2.3) */}
       {(relayOutputs.length > 0 || pwmOutputs.length > 0) && (
         <Panel
           title={`UNO Q Outputs — ${relayOutputs.length} Relays, ${pwmOutputs.length} PWM`}

@@ -59,6 +59,9 @@ class DisabledController(Controller):
     def state_label(self) -> str:
         return "DISABLED"
 
+    def get_serial_log(self, limit: int = 120) -> list[dict[str, Any]]:
+        return []
+
     def get_stats(self) -> dict[str, Any]:
         stats = super().get_stats()
         stats["state"] = "DISABLED"

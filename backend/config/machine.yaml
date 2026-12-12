@@ -47,6 +47,19 @@ controllers:
     driver_slots: 7
     board_model: Arduino Mega 2560 (mega6.ino) - 7-axis step engine over UNO Q USB
       serial
+  uno_q:
+    # Relay module and MCU outputs.  The board's bridge (unoq_motion_bridge.py)
+    # speaks GRBL over TCP on 8890 and drives the unoq6 sketch.
+    enabled: true
+    serial_port: socket://127.0.0.1:8890
+    baudrate: 115200
+    timeout_s: 5.0
+    reconnect_initial_s: 0.5
+    reconnect_max_s: 10.0
+    poll_moving_hz: 4.0
+    poll_idle_hz: 0.5
+    driver_slots: 8
+    board_model: Arduino UNO Q (unoq6 sketch over the USB router bridge)
 axes:
   dispenser_arm:
     # Ring dispenser: Marlin extruder (E). It has no CAD body, so the 3D twin
@@ -268,111 +281,110 @@ outputs:
     closed_angle: 15
     open_angle: 95
     travel_time_s: 0.25
-  # --- UNO Q relay board: 5 channels, driven through M42 P10..P14 ----------
-  # The bridge maps P10..P14 to relay channel 0..4 and the sketch drives
-  # UNO Q A1 A2 A3 D40 D41.  Edit pin_tag to match your relay board wiring.
+  # --- UNO Q relay module: 8 channels on D2..D9, driven over the bridge ----
+  # M42 P10..P17 selects relay channel 0..7.  The module inputs are ACTIVE LOW:
+  # the sketch pulls a pin LOW to close the relay and holds it HIGH to release
+  # it, so active_high stays true here (logical ON = relay ON).
+  # These pins are on the UNO Q, not the Mega: controller uno_q points at
+  # socket://127.0.0.1:8890, the bridge that drives the MCU.
   relay_1:
-    label: Relay 1 (spare)
+    label: Relay 1
     subsystem: aux
     kind: relay
-    controller: grbl
+    controller: uno_q
     pin: 10
-    pin_tag: UNOQ_RELAY_1_A1
-    cylinder_spec: TBD_RELAY_BOARD_5CH
+    pin_tag: UNOQ_RELAY_1_D2
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
   relay_2:
-    label: Relay 2 (spare)
+    label: Relay 2
     subsystem: aux
     kind: relay
-    controller: grbl
+    controller: uno_q
     pin: 11
-    pin_tag: UNOQ_RELAY_2_A2
-    cylinder_spec: TBD_RELAY_BOARD_5CH
+    pin_tag: UNOQ_RELAY_2_D3
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
   relay_3:
-    label: Relay 3 (spare)
+    label: Relay 3
     subsystem: aux
     kind: relay
-    controller: grbl
+    controller: uno_q
     pin: 12
-    pin_tag: UNOQ_RELAY_3_A3
-    cylinder_spec: TBD_RELAY_BOARD_5CH
+    pin_tag: UNOQ_RELAY_3_D4
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
   relay_4:
-    label: Relay 4 (spare)
+    label: Relay 4
     subsystem: aux
     kind: relay
-    controller: grbl
+    controller: uno_q
     pin: 13
-    pin_tag: UNOQ_RELAY_4_D40
-    cylinder_spec: TBD_RELAY_BOARD_5CH
+    pin_tag: UNOQ_RELAY_4_D5
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
   relay_5:
-    label: Relay 5 (spare)
+    label: Relay 5
     subsystem: aux
     kind: relay
-    controller: grbl
+    controller: uno_q
     pin: 14
-    pin_tag: UNOQ_RELAY_5_D41
-    cylinder_spec: TBD_RELAY_BOARD_5CH
+    pin_tag: UNOQ_RELAY_5_D6
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
-  # --- UNO Q PWM: 3 channels, driven through M42 P20..P22 ------------------
-  # The bridge maps P20..P22 to PWM channel 0..2 (0..255 level) and the
-  # sketch uses the UNO Q hardware PWM pins D3 D5 D6 (500 Hz, 8-bit).  The
-  # steppers run on the Marlin / MKS board, so those pins carry no motion
-  # signal; the fallback step engine moved X DIR, Y DIR and Z STEP to D37
-  # D38 D39 to keep them free.
-  pwm_1:
-    label: PWM 1 (spare)
+  relay_6:
+    label: Relay 6
     subsystem: aux
-    kind: pwm
-    controller: grbl
-    pin: 20
-    pin_tag: UNOQ_PWM_1_D3
-    cylinder_spec: TBD_PWM_DRIVER_3CH
+    kind: relay
+    controller: uno_q
+    pin: 15
+    pin_tag: UNOQ_RELAY_6_D7
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
-  pwm_2:
-    label: PWM 2 (spare)
+  relay_7:
+    label: Relay 7
     subsystem: aux
-    kind: pwm
-    controller: grbl
-    pin: 21
-    pin_tag: UNOQ_PWM_2_D5
-    cylinder_spec: TBD_PWM_DRIVER_3CH
+    kind: relay
+    controller: uno_q
+    pin: 16
+    pin_tag: UNOQ_RELAY_7_D8
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
-  pwm_3:
-    label: PWM 3 (spare)
+  relay_8:
+    label: Relay 8
     subsystem: aux
-    kind: pwm
-    controller: grbl
-    pin: 22
-    pin_tag: UNOQ_PWM_3_D6
-    cylinder_spec: TBD_PWM_DRIVER_3CH
+    kind: relay
+    controller: uno_q
+    pin: 17
+    pin_tag: UNOQ_RELAY_8_D9
+    cylinder_spec: TBD_RELAY_BOARD_8CH
     active_high: true
     closed_angle: 0
     open_angle: 100
     travel_time_s: 0.0
+  # PWM is off: the three hardware PWM pins D3 D5 D6 belong to the relay
+  # module now (relay_2, relay_4 and relay_5).
 inputs:
   estop:
     label: Hardware E-Stop Loop

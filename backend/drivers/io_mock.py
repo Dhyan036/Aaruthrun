@@ -18,12 +18,16 @@ class IOControllerBridge:
         cfg: MachineConfig,
         marlin: Controller,
         grbl: Controller,
+        uno_q: Controller | None = None,
         *,
         sim_mode: bool = True,
     ) -> None:
         self.cfg = cfg
         self.marlin = marlin
         self.grbl = grbl
+        # Relay module and MCU outputs.  When the link is absent, fall back to
+        # GRBL so an old config still loads.
+        self.uno_q = uno_q or grbl
         self.sim_mode = sim_mode
 
         self.outputs: dict[str, Any] = {}
@@ -64,11 +68,19 @@ class IOControllerBridge:
             self._overrides[name] = value
             self.inputs[name] = value
 
+    def _controller(self, out_cfg: Any) -> Controller:
+        """Pick the link an output belongs to (Marlin, Mega GRBL, or UNO Q)."""
+        if out_cfg.controller == "marlin":
+            return self.marlin
+        if out_cfg.controller == "uno_q":
+            return self.uno_q
+        return self.grbl
+
     async def set_output(self, name: str, state: bool) -> None:
         if name not in self.cfg.outputs:
             raise KeyError(f"Unknown output: {name}")
         out_cfg = self.cfg.outputs[name]
-        ctrl = self.marlin if out_cfg.controller == "marlin" else self.grbl
+        ctrl = self._controller(out_cfg)
 
         if out_cfg.kind == "servo":
             angle = out_cfg.open_angle if state else out_cfg.closed_angle
@@ -89,7 +101,7 @@ class IOControllerBridge:
         if name not in self.cfg.outputs:
             raise KeyError(f"Unknown PWM output: {name}")
         out_cfg = self.cfg.outputs[name]
-        ctrl = self.marlin if out_cfg.controller == "marlin" else self.grbl
+        ctrl = self._controller(out_cfg)
         pct = max(0, min(100, int(level)))
         value = int(round(pct * 255 / 100))
         if not out_cfg.active_high:
@@ -101,7 +113,7 @@ class IOControllerBridge:
         if name not in self.cfg.outputs:
             raise KeyError(f"Unknown servo output: {name}")
         out_cfg = self.cfg.outputs[name]
-        ctrl = self.marlin if out_cfg.controller == "marlin" else self.grbl
+        ctrl = self._controller(out_cfg)
         await ctrl.set_servo(out_cfg.pin, angle)
         self.outputs[name] = int(angle)
 

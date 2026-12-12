@@ -23,8 +23,8 @@ Supported GRBL subset
     G90 G91 G92 G4              absolute / relative / offsets / dwell
     G0 G1 X.. Y.. Z.. A.. B.. C.. U.. F..   linear move (F in units/min)
     M42 P0..P7 S<0|255>         valve / MOSFET output on the MCU
-    M42 P10..P14 S<0|255>       relay channel 0..4 (on above 127)
-    M42 P20..P22 S<0..255>      PWM channel 0..2, S is the duty level
+    M42 P10..P17 S<0|255>       relay channel 0..7 (on above 127, active LOW
+                                on the 8-channel module wired to D2..D9)
     M280 P<idx> S<deg>          servo angle (7-ball gate)
     M400 M410 M112 M5           wait / quickstop / e-stop / laser off
     ?           status -> <Idle|MPos:x,y,z,a,b,c,u|FS:0,0|Pn:X>
@@ -55,9 +55,9 @@ BANNER = "Grbl 1.1h ['$' for help]"
 
 # M42 P-index families.  Kept in step with firmware/unoq6 and machine.yaml.
 RELAY_BASE = 10
-N_RELAY = 5
+N_RELAY = 8
 PWM_BASE = 20
-N_PWM = 3
+N_PWM = 0          # the relay module owns D3 D5 D6, so there is no PWM now
 
 log = logging.getLogger("unoq-bridge")
 
@@ -425,14 +425,14 @@ class MockMcu(Mcu):
             self._outputs[int(index)] = bool(on)
 
     def relay(self, index: int, on: bool) -> None:
-        if not 0 <= int(index) < 5:
-            raise McuOffline(f"relay {index} out of range 0..4")
+        if not 0 <= int(index) < N_RELAY:
+            raise McuOffline(f"relay {index} out of range 0..{N_RELAY - 1}")
         with self._lock:
             self._relays[int(index)] = bool(on)
 
     def pwm(self, index: int, value: int) -> None:
-        if not 0 <= int(index) < 3:
-            raise McuOffline(f"pwm {index} out of range 0..2")
+        if not 0 <= int(index) < N_PWM:
+            raise McuOffline(f"pwm {index} out of range 0..{N_PWM - 1}")
         with self._lock:
             self._pwm[int(index)] = max(0, min(255, int(value)))
 
@@ -661,8 +661,8 @@ class GrblSession:
 
         The index selects the channel family:
             0..7    valve / MOSFET output on the MCU
-            10..14  relay channel 0..4
-            20..22  PWM channel 0..2, S is the 0..255 level
+            10..17  relay channel 0..7 (the module inverts: LOW means on)
+            20..22  PWM channel 0..2 (none: the firmware answers "err")
         Anything else is refused, so a wrong pin can never switch a relay.
         """
         index = int(self._value(words, "P", -1.0))

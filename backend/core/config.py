@@ -60,6 +60,17 @@ class SerialControllerConfig(BaseModel):
 class ControllersConfig(BaseModel):
     marlin: SerialControllerConfig
     grbl: SerialControllerConfig
+    # The UNO Q sketch (unoq6) answers GRBL over the board's TCP bridge.  The
+    # relay module and the MCU outputs live there, not on the Mega, so they
+    # get their own link instead of riding on the GRBL/Mega port.
+    uno_q: SerialControllerConfig = Field(
+        default_factory=lambda: SerialControllerConfig(
+            serial_port="socket://127.0.0.1:8890",
+            baudrate=115200,
+            driver_slots=8,
+            board_model="Arduino UNO Q (unoq6 firmware over the USB router bridge)",
+        )
+    )
 
 
 class SpeedLimits(BaseModel):
@@ -87,7 +98,7 @@ class OutputConfig(BaseModel):
     label: str
     subsystem: str
     kind: Literal["valve", "mosfet", "servo", "relay", "pwm"] = "valve"
-    controller: Literal["marlin", "grbl"] = "marlin"
+    controller: Literal["marlin", "grbl", "uno_q"] = "marlin"
     pin: int = -1
     pin_tag: str = "TBD_PIN"
     cylinder_spec: str = "TBD_CYLINDER_SPEC"

@@ -82,16 +82,24 @@ of the board, so they go straight into the sketch.
 
 | Function | Pin | Note |
 | :--- | :--- | :--- |
-| X STEP / DIR | D2 / D3 | `transfer_x` |
-| Y STEP / DIR | D4 / D5 | `dispenser_arm` |
-| Z STEP / DIR | D6 / D7 | `ball_distancer` |
-| A STEP / DIR | D8 / D9 | `gripper_y` |
-| B STEP / DIR | D10 / D11 | `gripper_z` |
-| C STEP / DIR | D12 / D13 | `pick_place_arm` |
-| U STEP / DIR | A4 / A5 | `rail_2_x` (A4 = D18, A5 = D19) |
+| X STEP / DIR | D14 / D37 | `transfer_x` (unused: Mega drives the motors) |
+| Y STEP / DIR | D15 / D38 | `dispenser_arm` (unused) |
+| Z STEP / DIR | D39 / D17 | `ball_distancer` (unused) |
+| A STEP / DIR | D16 / D18 | `gripper_y` (unused) |
+| B STEP / DIR | D10 / D11 | `gripper_z` (unused) |
+| C STEP / DIR | D12 / D13 | `pick_place_arm` (unused) |
+| U STEP / DIR | A4 / A5 | `rail_2_x` (unused) |
 | Driver ENABLE (all) | A0 | active LOW, joined to every driver `ENA` |
+| Relay module 0..7 | D2 … D9 | 8-channel module, inputs **active LOW** |
 | Valve out 0..7 | D22 … D29 | D22..D24 on JSPI, D25..D29 on JMISC |
 | Limit X Y Z A B C U | D30 … D36 | JMISC, active LOW, off until `LIMIT_WIRED_MASK` is set |
+
+The relay module sets the pin map: a **HIGH** level releases a relay, a **LOW**
+level pulls it in. `RELAY_ACTIVE_LOW = true` holds every coil off at power-up
+and after a reset. `M42 P10` … `M42 P17` selects relay 0..7.
+
+The three hardware PWM pins D3, D5 and D6 are relay pins now, so PWM is off
+(`N_PWM 0`) and `set_pwm()` answers `err`.
 
 Rules:
 

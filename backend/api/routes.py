@@ -711,12 +711,18 @@ async def export_production_csv(
 async def get_diagnostics(engine: MachineEngine = Depends(get_engine)) -> dict[str, Any]:
     marlin_settings = {}
     grbl_settings = {}
+    # A controller in reconnect keeps the command lock, so never wait on it:
+    # the panel must answer even when a board is unplugged.
     try:
-        marlin_settings = await engine.marlin.read_settings(force=False)
+        marlin_settings = await asyncio.wait_for(
+            engine.marlin.read_settings(force=False), timeout=2.0
+        )
     except Exception:
         pass
     try:
-        grbl_settings = await engine.grbl.read_settings(force=False)
+        grbl_settings = await asyncio.wait_for(
+            engine.grbl.read_settings(force=False), timeout=2.0
+        )
     except Exception:
         pass
     return {
@@ -731,6 +737,10 @@ async def get_diagnostics(engine: MachineEngine = Depends(get_engine)) -> dict[s
                 "serial_log": engine.grbl.get_serial_log(120),
                 "settings": grbl_settings,
             },
+            "uno_q": {
+                **engine.uno_q.get_stats(),
+                "serial_log": engine.uno_q.get_serial_log(120),
+            },
             "camera": engine.vision_src.get_stats(),
         },
         "inputs": engine.io.inputs,
@@ -742,7 +752,7 @@ async def get_diagnostics(engine: MachineEngine = Depends(get_engine)) -> dict[s
 
 @router.post("/diagnostics/serial/{controller}")
 async def send_raw_serial(
-    controller: Literal["marlin", "grbl"],
+    controller: Literal["marlin", "grbl", "uno_q"],
     req: RawSerialReq,
     engine: MachineEngine = Depends(get_engine),
 ) -> dict[str, Any]:
@@ -750,7 +760,7 @@ async def send_raw_serial(
         raise HTTPException(status_code=403, detail="Engineer PIN required for raw serial console")
     if engine.state in (MachineState.RUNNING, MachineState.PAUSED):
         raise HTTPException(status_code=409, detail="Stop automatic cycle before sending raw serial commands")
-    ctrl = engine.marlin if controller == "marlin" else engine.grbl
+    ctrl = {"marlin": engine.marlin, "grbl": engine.grbl, "uno_q": engine.uno_q}[controller]
     resp = await ctrl.send(req.command, timeout=5.0)
     return {"ok": resp.ok, "lines": resp.lines, "error": resp.error, "latency_ms": resp.latency_ms}
 
