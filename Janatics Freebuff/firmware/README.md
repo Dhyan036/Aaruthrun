@@ -133,6 +133,18 @@ arduino-cli upload  --fqbn arduino:zephyr:unoq .   # upload over the internal SW
 Do not pass `-p` for the UNO Q. The upload goes over the internal link to the
 STM32; with a network port, `arduino-cli` asks for the board password.
 
+A direct `arduino-cli upload` does **not** survive a board reboot: on boot the
+UNO Q loads the sketch of the App, and an older `sketch.ino` takes over. Copy
+the sketch into the App as well, then a reboot keeps the new build:
+
+```bash
+cp /home/arduino/janatics/firmware/unoq6/unoq6.ino \
+   /home/arduino/ArduinoApps/janatics/sketch/sketch.ino
+```
+
+Symptom when this is missing: the bridge answers `set_relay` / `set_output`
+with `method ... not available (2)` and `M42` returns `error:20`.
+
 ### UNO Q RPC methods (`unoq6` 2.1)
 
 | Method | Reply |
