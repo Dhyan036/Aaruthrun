@@ -51,6 +51,30 @@ The same pin table is in `backend/config/machine.yaml`:
 
 ---
 
+## 1a. Limit switches on the Mega as fitted (GRBL 1.2h)
+
+The Mega on the robot runs GRBL `1.2h.20220109` with `[AXS:6:XYZABC]`, not the
+`mega6` sketch. The two limit inputs we need today are:
+
+| Axis | Mega pin | ATmega port | Note |
+| :--- | :--- | :--- | :--- |
+| X (J1) | D53 | PORTB bit 0 | also the ISP `SS` pin |
+| Y (J2) | D51 | PORTB bit 2 | also the ISP `MOSI` pin |
+
+Status, measured 2026-12-12:
+
+- The pins come from the robot wiring, not from a GRBL reply. `Pn:` never
+changed during the pin tests (three runs, one pin at a time, pin to GND), and
+the stock `grbl-Mega-5X` limit pins (D3, D2, D14, D15, D18, D19, D42, D40, D44,
+A5, A3, A4) gave nothing either.
+- So the limit map inside this Mega build is **not proven**. `$21=0` and
+`$22=0`, so hard limits and homing are off. Until `cpu_map.h` is edited to
+`MIN_LIMIT_PORT_0 PORTB` / `MIN_LIMIT_BIT_0 0` and
+`MIN_LIMIT_PORT_1 PORTB` / `MIN_LIMIT_BIT_1 2`, rebuilt and flashed, GRBL does
+not read D53 or D51. No flash was done.
+
+---
+
 ## 1b. Wiring (UNO Q MCU, `unoq6`)
 
 The UNO Q uses its own STM32 pins. The numbers below are the Arduino pin names
@@ -206,3 +230,19 @@ turns `ALARM n` into a HMI alarm. Set `LIMIT_WIRED_MASK` (bit 0 = X … bit 6
 - A missed or too long serial line replies `err` and is dropped; the buffer
   never overflows into the next command.
 - Acceleration is a real trapezoid: ramp length = `rate² / (2·accel)` steps.
+
+## 1c. Motor map (given by the cell owner, 2026-12-12)
+
+| CAD joint / part | Board | Axis | Note |
+| --- | --- | --- | --- |
+| Revolute 48 (pick and place arm) | Marlin | X | revolute joint |
+| Slider 46 (gripper cross carriage) | Marlin | Y | |
+| Slider 44 (transfer rail 1) | GRBL (Mega) | X | |
+| Slider 50 (rail 2) | GRBL (Mega) | Y | |
+| Slider 45 (gripper up/down) | Marlin | Z | two motors, Z1 and Z2, turn together |
+| Slider 47 (press) | GRBL (Mega) | valve, pin 2 (D24) | single solenoid, spring return |
+| Ring dispenser | Marlin | E (extruder) | no body in the URDF |
+
+Marlin board: `/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_AL03EGWB-if00-port0`,
+250000 baud. It answers `M115` with `FIRMWARE_NAME:Marlin 2.1.3 (Dec  8 2026)`.
+The ring dispenser has no endstop, so it stays out of `G28`.

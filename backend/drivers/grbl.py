@@ -169,6 +169,7 @@ class GrblController(SerialController):
         self._active_lines: list[str] = []
         self._active_t0: float = 0.0
         self._reader_task: asyncio.Task[None] | None = None
+        self._watchdog_task: asyncio.Task[None] | None = None
 
         self._grbl_state: str = "Unknown"
         self._positions = {"X": 0.0, "Y": 0.0, "Z": 0.0, "A": 0.0, "B": 0.0, "C": 0.0, "U": 0.0}
@@ -185,13 +186,36 @@ class GrblController(SerialController):
         return self._grbl_state
 
     def _extra_tasks(self) -> tuple[asyncio.Task[None] | None, ...]:
-        return (self._reader_task,)
+        return (self._reader_task, self._watchdog_task)
 
     async def _after_ready(self) -> None:
         self._grbl_state = "Idle"
         if self._reader_task is None or self._reader_task.done():
             self._reader_task = asyncio.create_task(self._reader_loop(), name=f"{self.name}-rx")
+        if self._watchdog_task is None or self._watchdog_task.done():
+            self._watchdog_task = asyncio.create_task(self._watchdog_loop(), name=f"{self.name}-watchdog")
         await self.send_realtime(b"?")
+
+    async def _watchdog_loop(self) -> None:
+        """Drop and reconnect when the board stops answering.
+
+        A dead socket to the serial proxy does not always raise: writes are
+        accepted and nothing comes back. So ask for a status report and check
+        that the reply counter moved. A drop schedules the reconnect loop,
+        which keeps trying until the board answers again.
+        """
+        while not self._closing:
+            await asyncio.sleep(3.0)
+            if self.status != ConnState.READY:
+                continue
+            if self._reader is not None and self._reader.at_eof():
+                await self._handle_transport_drop("EOF from GRBL link")
+                continue
+            before = self.last_rx_ts
+            await self.send_realtime(b"?")
+            await asyncio.sleep(2.5)
+            if self.status == ConnState.READY and self.last_rx_ts == before:
+                await self._handle_transport_drop("GRBL stopped answering")
 
     def _on_transport_dropped(self, reason: str) -> None:
         self._grbl_state = "Unknown"
@@ -427,6 +451,27 @@ class GrblController(SerialController):
             "probe": "P" in self._pins,
         }
 
+    def command_pending(self) -> bool:
+        """True while a queued command waits for its `ok`/`error` reply.
+
+        The limit stream uses this to stay out of the way, so a 50 Hz `?`
+        poll never delays a jog, home or settings command.
+        """
+        return self._active_cmd is not None
+
+    def pins_snapshot(self) -> str:
+        """Last raw `Pn:` field from a status report (e.g. "XYZ").
+
+        The reader loop stores it on every `<...>` line, so a 50 Hz stream only
+        has to send `?` and read this back.
+        """
+        return self._pins
+
+    def limit_state(self) -> dict[str, bool]:
+        """Per-axis limit flags from the last `Pn:` field."""
+        pins = self._pins or ""
+        return {axis: axis in pins for axis in ("X", "Y", "Z", "A", "B", "C")}
+
     async def read_settings(self, *, force: bool = True) -> dict[str, str]:
         if not force and self._settings:
             return dict(self._settings)
@@ -442,6 +487,15 @@ class GrblController(SerialController):
         resp = await self.send(f"M42 P{int(pin)} S{255 if value else 0}", timeout=5.0)
         if not resp.ok:
             raise ControllerError(resp.error or f"GRBL output M42 P{pin} failed")
+
+    async def set_pwm(self, pin: int, value: int) -> None:
+        """PWM level on an output pin: M42 P<pin> S<0..255>."""
+        if pin < 0:
+            raise ControllerError(f"{self.name} PWM pin is not configured (pin={pin})")
+        level = max(0, min(255, int(value)))
+        resp = await self.send(f"M42 P{int(pin)} S{level}", timeout=5.0)
+        if not resp.ok:
+            raise ControllerError(resp.error or f"GRBL PWM M42 P{pin} failed")
 
     async def set_servo(self, index: int, angle: int) -> None:
         """Servo angle on the Mega: M280 P<index> S<degrees>."""

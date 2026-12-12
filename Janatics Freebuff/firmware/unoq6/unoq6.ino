@@ -5,7 +5,15 @@
  * over the Arduino Router Bridge (MessagePack-RPC).  The Linux side runs
  * `bridge/unoq_motion_bridge.py`, which speaks GRBL to the JANATICS HMI.
  *
- * Firmware version: 2.1  (see `version()`)
+ * Firmware version: 2.2  (see `version()`)
+ *
+ * Changes in 2.2
+ *   - 5 relay channels (A1 A2 A3 D40 D41, active HIGH) and 3 hardware PWM
+ *     channels (D3 D5 D6, 8-bit, 500 Hz) for the UNO Q relay board and PWM
+ *     driver.  In the JANATICS cell the steppers are driven by the Marlin /
+ *     MKS board, so the three PWM pins hold no motion signal.  The fallback
+ *     step engine still runs 7 axes: X DIR, Y DIR and Z STEP moved to the
+ *     spare JMISC pins D37 D38 D39 to free D3 D5 D6.
  *
  * Changes in 2.1
  *   - every RPC method is registered with `Bridge.provide_safe`, so the
@@ -25,9 +33,9 @@
  *
  * Default wiring (edit the pin table below to match your drivers):
  *   slot  STEP  DIR
- *   X     D2    D3
- *   Y     D4    D5
- *   Z     D6    D7
+ *   X     D2    D37
+ *   Y     D4    D38
+ *   Z     D39   D7
  *   A     D8    D9
  *   B     D10   D11
  *   C     D12   D13
@@ -35,6 +43,8 @@
  *   ENABLE (common, active LOW): A0
  *   LIMIT  X Y Z A B C U  (active LOW): D30 D31 D32 D33 D34 D35 D36
  *   VALVE OUT 0..7 (active HIGH)     : D22 D23 D24 D25 D26 D27 D28 D29
+ *   RELAY 0..4    (active HIGH)      : A1 A2 A3 D40 D41
+ *   PWM 0..2      (hardware, 500 Hz)  : D3 D5 D6   (not pinMode'd: analogWrite owns them)
  *
  * Pins D22..D24 are on JSPI, D25..D41 on JMISC.  They are plain GPIO when
  * SPI2 is not used.  There is no servo output on this engine; the 7-ball gate
@@ -49,8 +59,10 @@
  *   limits()      -> "x,y,z,a,b,c,u"  (1 = switch triggered)
  *   set_output(idx,on) -> "ok" | "err"
  *   outputs()     -> "0,1,0,..."  (eight states)
+ *   set_relay(idx,on)  -> "ok" | "err"   (idx 0..4)
+ *   set_pwm(idx,value) -> "ok" | "err"   (idx 0..2, value 0..255)
  *   home(mask)    -> "ok" | "busy"  (home the axes in the mask)
- *   version()     -> "unoq6 2.1 axes=7 out=8 limits=0x.."
+ *   version()     -> "unoq6 2.2 axes=7 out=8 relay=5 pwm=3 limits=0x.."
  *
  * Units are STEPS on the wire; mm/deg conversion lives in the bridge.
  */
@@ -59,10 +71,15 @@
 
 #define N_AXES 7
 #define N_OUT 8
-#define FW_VERSION "2.1"
+#define N_RELAY 5
+#define N_PWM 3
+#define FW_VERSION "2.2"
 
-static const uint8_t STEP_PINS[N_AXES] = {D2, D4, D6, D8, D10, D12, A4};
-static const uint8_t DIR_PINS[N_AXES]  = {D3, D5, D7, D9, D11, D13, A5};
+/* X DIR, Y DIR and Z STEP sit on D37 D38 D39 so that D3 D5 D6 stay free for
+   the hardware PWM channels (see PWM_PINS).  In this cell the steppers are
+   driven by the Marlin / MKS board, so nothing is wired to these pins. */
+static const uint8_t STEP_PINS[N_AXES] = {D2, D4, D39, D8, D10, D12, A4};
+static const uint8_t DIR_PINS[N_AXES]  = {D37, D38, D7, D9, D11, D13, A5};
 
 static const int EN_PIN = A0;
 static const bool EN_ACTIVE_LOW = true;
@@ -74,6 +91,14 @@ static const bool LIMIT_ACTIVE_LOW = true;
 
 static const uint8_t OUT_PINS[N_OUT] = {D22, D23, D24, D25, D26, D27, D28, D29};
 static const bool OUT_ACTIVE_LOW = false;
+
+/* Relay board (5 channels) and PWM driver (3 channels). Edit these two
+   tables to match your wiring; the HMI pin tags in machine.yaml name them. */
+static const uint8_t RELAY_PINS[N_RELAY] = {A1, A2, A3, D40, D41};
+static const bool RELAY_ACTIVE_LOW = false;
+/* Hardware PWM pins of the UNO Q.  analogWrite() owns the pin mode here, so
+   setup() must not call pinMode() on them (that breaks PWM on this core). */
+static const uint8_t PWM_PINS[N_PWM] = {D3, D5, D6};
 
 static const int8_t AXIS_HOME_DIR[N_AXES] = {-1, -1, -1, -1, 1, -1, -1};
 static const uint16_t HOME_SEEK_RATE = 500;
@@ -110,6 +135,8 @@ static bool g_moving = false;
 static bool g_stop = false;
 
 static bool g_out[N_OUT];
+static bool g_relay[N_RELAY];
+static uint16_t g_pwm[N_PWM];
 
 /* ---- homing state -------------------------------------------------- */
 static bool g_homing = false;
@@ -147,6 +174,18 @@ static void setOut(uint8_t idx, bool on) {
   if (idx >= N_OUT) return;
   g_out[idx] = on;
   digitalWrite(OUT_PINS[idx], OUT_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+static void setRelay(uint8_t idx, bool on) {
+  if (idx >= N_RELAY) return;
+  g_relay[idx] = on;
+  digitalWrite(RELAY_PINS[idx], RELAY_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+static void setPwm(uint8_t idx, uint16_t value) {
+  if (idx >= N_PWM) return;
+  g_pwm[idx] = (value > 255) ? 255 : value;
+  analogWrite(PWM_PINS[idx], g_pwm[idx]);   /* hardware PWM, 500 Hz, 0..255 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -395,6 +434,20 @@ static String rpc_set_output(int idx, bool on) {
   return "ok";
 }
 
+static String rpc_set_relay(int idx, bool on) {
+  if (idx < 0 || idx >= N_RELAY) return "err";
+  setRelay((uint8_t)idx, on);
+  return "ok";
+}
+
+static String rpc_set_pwm(int idx, int value) {
+  if (idx < 0 || idx >= N_PWM) return "err";
+  if (value < 0) value = 0;
+  if (value > 255) value = 255;
+  setPwm((uint8_t)idx, (uint16_t)value);
+  return "ok";
+}
+
 static String rpc_outputs() {
   String s;
   for (uint8_t i = 0; i < N_OUT; i++) {
@@ -422,7 +475,8 @@ static String rpc_home(long mask) {
 
 static String rpc_version() {
   return String("unoq6 ") + FW_VERSION + " axes=" + String(N_AXES) +
-         " out=" + String(N_OUT) + " limits=0x" +
+         " out=" + String(N_OUT) + " relay=" + String(N_RELAY) +
+         " pwm=" + String(N_PWM) + " limits=0x" +
          String((int)LIMIT_WIRED_MASK, HEX);
 }
 
@@ -442,6 +496,14 @@ void setup() {
     pinMode(OUT_PINS[i], OUTPUT);
     setOut(i, false);            /* valves off at power-up */
   }
+  for (uint8_t i = 0; i < N_RELAY; i++) {
+    pinMode(RELAY_PINS[i], OUTPUT);
+    setRelay(i, false);          /* relays off at power-up */
+  }
+  for (uint8_t i = 0; i < N_PWM; i++) {
+    /* No pinMode here: analogWrite() sets up the PWM pin on this core. */
+    setPwm(i, 0);
+  }
   pinMode(EN_PIN, OUTPUT);
   setEnable(true);
   for (uint8_t i = 0; i < N_AXES; i++) { g_pos[i] = 0; g_tgt[i] = 0; }
@@ -455,6 +517,8 @@ void setup() {
   Bridge.provide_safe("enable", rpc_enable);
   Bridge.provide_safe("limits", rpc_limits);
   Bridge.provide_safe("set_output", rpc_set_output);
+  Bridge.provide_safe("set_relay", rpc_set_relay);
+  Bridge.provide_safe("set_pwm", rpc_set_pwm);
   Bridge.provide_safe("outputs", rpc_outputs);
   Bridge.provide_safe("home", rpc_home);
   Bridge.provide_safe("version", rpc_version);

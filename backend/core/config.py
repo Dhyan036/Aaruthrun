@@ -39,7 +39,7 @@ class MachineInfoConfig(BaseModel):
 class NetworkConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8000
-    ws_rate_hz: float = Field(10.0, ge=1.0, le=30.0)
+    ws_rate_hz: float = Field(50.0, ge=1.0, le=200.0)
     uno_q_ip: str = "TBD_UNO_Q_LAN_IP"
     ssid: str = "TBD_PRIVATE_ROUTER_SSID"
 
@@ -86,7 +86,7 @@ class AxisConfig(BaseModel):
 class OutputConfig(BaseModel):
     label: str
     subsystem: str
-    kind: Literal["valve", "mosfet", "servo"] = "valve"
+    kind: Literal["valve", "mosfet", "servo", "relay", "pwm"] = "valve"
     controller: Literal["marlin", "grbl"] = "marlin"
     pin: int = -1
     pin_tag: str = "TBD_PIN"
@@ -95,6 +95,8 @@ class OutputConfig(BaseModel):
     closed_angle: int = 0
     open_angle: int = 90
     travel_time_s: float = Field(0.25, ge=0.0)
+    # One solenoid, spring return: dropping the pin returns the cylinder.
+    spring_return: bool = False
 
 
 class InputConfig(BaseModel):

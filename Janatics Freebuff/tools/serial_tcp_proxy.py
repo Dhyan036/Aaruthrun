@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Expose a serial port on a TCP socket, byte for byte.
+
+The HMI backend opens GRBL through a socket (`socket://127.0.0.1:8891`).
+This proxy owns the real port with pyserial and copies bytes both ways, so
+the app does not depend on the async serial layer.
+
+The Mega on this cell drops off USB and comes back as another `ttyACM` number,
+so give the proxy the stable name instead of a fixed one:
+
+    python3 serial_tcp_proxy.py \
+        /dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_95038303231351604001-if00 \
+        8891 115200
+
+When the port goes away the open client is closed, so the HMI sees the drop
+and reconnects, and the proxy keeps accepting new clients.
+"""
+import glob
+import os
+import socket
+import sys
+import threading
+import time
+
+import serial
+
+PORT = (
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else "/dev/serial/by-id/usb-Arduino__www.arduino.cc__0042_95038303231351604001-if00"
+)
+TCP_PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8891
+BAUD = int(sys.argv[3]) if len(sys.argv) > 3 else 115200
+
+_lock = threading.Lock()
+_ser = None
+_fail_logged = False
+_ino = None  # inode of the tty when it was opened, to spot a re-enumeration
+_last_open_ts = 0.0  # no reopen sooner than this, or the reset loop returns
+
+
+def _current_port():
+    for path in candidates():
+        return path
+    return PORT
+
+
+def candidates():
+    """Ports to try, most stable name first.
+
+    The Mega resets when the port is opened, so its `/dev/serial/by-id` link
+    can be missing for a moment, and the number can be ttyACM0 or ttyACM1.
+    """
+    out = []
+    if os.path.exists(PORT):
+        out.append(PORT)
+    out += sorted(glob.glob("/dev/ttyACM*"))
+    return out
+
+
+def open_serial():
+    """Open the port once and keep the handle.
+
+    Opening raises DTR, and that resets the Mega. So we open once, wait for
+    GRBL to boot, and never close the handle while reads still work: closing
+    and reopening in a loop would reset the board again and again.
+    """
+    global _ser, _fail_logged, _ino, _last_open_ts
+    with _lock:
+        if _ser is not None and _ser.is_open:
+            return _ser
+        if time.time() - _last_open_ts < 15.0:
+            return None
+        for path in candidates():
+            try:
+                s = serial.Serial(path, BAUD, timeout=0.2)
+            except Exception as exc:  # missing, busy, or gone
+                if not _fail_logged:
+                    print("serial open failed on %s: %s" % (path, exc), flush=True)
+                continue
+            # Leave DTR/RTS alone. Setting dtr = False holds the Arduino reset
+            # line down and the board stays silent; the default is a short
+            # reset pulse, after which GRBL boots on its own.
+            time.sleep(2.5)          # GRBL reboot after the DTR pulse
+            s.reset_input_buffer()
+            _ino = os.stat(path).st_ino
+            _last_open_ts = time.time()
+            print("serial open %s @ %d (inode %s)" % (path, BAUD, _ino), flush=True)
+            _ser = s
+            _fail_logged = False
+            return s
+        if not _fail_logged:
+            print("no serial port available yet", flush=True)
+        _fail_logged = True
+        _ser = None
+        return None
+
+
+def drop_serial(reason):
+    global _ser
+    with _lock:
+        if _ser is not None:
+            try:
+                _ser.close()
+            except Exception:
+                pass
+            _ser = None
+        print("serial lost: %s" % reason, flush=True)
+
+
+def pump_serial_to_client(conn):
+    """Copy board -> HMI. Returns when the client goes away."""
+    empty = 0
+    odd = 0
+    sent = 0
+    last_report = time.time()
+    while True:
+        ser = open_serial()
+        if ser is None:
+            time.sleep(2.0)
+            continue
+        try:
+            data = ser.read(512)
+        except Exception as exc:
+            # This CDC port often reports "ready to read but returned no data"
+            # for a moment, e.g. right after the board resets on open. Treat a
+            # few in a row as noise; only a long run means the port is gone.
+            odd += 1
+            if odd < 50:
+                time.sleep(0.01)
+                continue
+            drop_serial(exc)
+            return
+        odd = 0
+        if data:
+            sent += len(data)
+            try:
+                conn.sendall(data)
+            except Exception:
+                return
+        else:
+            empty += 1
+        now = time.time()
+        if now - last_report >= 5.0:
+            print("pump: sent=%d empty=%d" % (sent, empty), flush=True)
+            last_report = now
+
+
+def pump_client_to_serial(conn):
+    """Copy HMI -> board. Returns when the client goes away."""
+    while True:
+        try:
+            data = conn.recv(512)
+        except Exception:
+            return
+        if not data:
+            return
+        ser = open_serial()
+        if ser is None:
+            time.sleep(0.2)
+            continue
+        try:
+            with _lock:
+                ser.write(data)
+                ser.flush()
+        except Exception as exc:
+            drop_serial(exc)
+            return
+
+
+def serve():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", TCP_PORT))
+    srv.listen(4)
+    print("proxy %s <-> 127.0.0.1:%d @ %d" % (PORT, TCP_PORT, BAUD), flush=True)
+    while True:
+        conn, _addr = srv.accept()
+        print("client connected", flush=True)
+        t1 = threading.Thread(target=pump_serial_to_client, args=(conn,), daemon=True)
+        t2 = threading.Thread(target=pump_client_to_serial, args=(conn,), daemon=True)
+        t1.start()
+        t2.start()
+        t1.join()
+        try:
+            conn.close()
+        except Exception:
+            pass
+        print("client closed", flush=True)
+
+
+if __name__ == "__main__":
+    serve()

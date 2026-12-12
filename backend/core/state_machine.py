@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
+import os
 from enum import Enum
 import time
 from typing import Any, Awaitable, Callable
@@ -116,7 +117,11 @@ class MachineEngine:
         self.config_mgr = config_mgr
         self.recipe_mgr = recipe_mgr
         self.cfg: MachineConfig = config_mgr.config
-        self.sim_mode: bool = self.cfg.machine.mode == "sim"
+        # Simulation is removed from the HMI: it always drives the real machine.
+        # A leftover `mode: sim` in the config, or MODE=sim, no longer turns the
+        # simulated drivers on. Only the automated tests set JANATICS_ALLOW_SIM=1,
+        # so they can run with no hardware on the bench.
+        self.sim_mode: bool = os.environ.get("JANATICS_ALLOW_SIM", "0") == "1"
         self.sim_speed_multiplier = sim_speed_multiplier
 
         db_path = config_mgr.resolve_path(self.cfg.logging.sqlite_path)
@@ -452,7 +457,10 @@ class MachineEngine:
                 raise CommandRejectedError(f"Unknown axis '{name}'")
             ax_cfg = self.cfg.axes[name]
             if ax_cfg.controller == "marlin":
-                marlin_phys.append(ax_cfg.physical_axis.upper())
+                # Marlin cannot home the extruder (E); the ring dispenser has no
+                # endstop, so leave it out of G28 instead of failing the homing.
+                if ax_cfg.physical_axis.upper() != "E":
+                    marlin_phys.append(ax_cfg.physical_axis.upper())
             else:
                 grbl_needed = True
 
@@ -684,13 +692,22 @@ class MachineEngine:
         await self.move_logical_axes({axis: float(target)}, use_feed, wait=True)
         return {"axis": axis, "pos": self.axes_state[axis]["pos"]}
 
-    async def manual_output(self, output: str, state: bool | None = None, angle: int | None = None) -> dict[str, Any]:
+    async def manual_output(
+        self,
+        output: str,
+        state: bool | None = None,
+        angle: int | None = None,
+        level: int | None = None,
+    ) -> dict[str, Any]:
         self._assert_manual_ready()
         if output not in self.cfg.outputs:
             raise CommandRejectedError(f"Unknown output '{output}'")
         out_cfg = self.cfg.outputs[output]
         if out_cfg.kind == "servo" and angle is not None:
             await self.io.set_servo_angle(output, angle)
+        elif out_cfg.kind == "pwm":
+            pct = level if level is not None else (100 if state else 0)
+            await self.io.set_pwm_level(output, pct)
         else:
             await self.io.set_output(output, bool(state))
         return {"output": output, "value": self.io.outputs.get(output)}

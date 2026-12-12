@@ -110,6 +110,10 @@ class Controller(ABC):
         """Command a servo angle (supported on Marlin via M280)."""
         raise NotImplementedError(f"{self.name} does not implement set_servo")
 
+    async def set_pwm(self, pin: int, value: int) -> None:
+        """Set a PWM output level, 0..255 (GRBL: M42 P<pin> S<value>)."""
+        raise NotImplementedError(f"{self.name} does not implement set_pwm")
+
     async def read_endstops(self) -> dict[str, bool]:
         """Return endstop triggered flags keyed by switch name."""
         return {}

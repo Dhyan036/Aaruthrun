@@ -36,6 +36,8 @@ class IOControllerBridge:
         for name, out_cfg in self.cfg.outputs.items():
             if out_cfg.kind == "servo":
                 self.outputs[name] = out_cfg.closed_angle
+            elif out_cfg.kind == "pwm":
+                self.outputs[name] = 0
             else:
                 self.outputs[name] = False
 
@@ -48,9 +50,11 @@ class IOControllerBridge:
     def set_sim_estop(self, active: bool) -> None:
         self.inputs["estop"] = active
         if active:
-            # Hardware safety drops valve/MOSFET power immediately
+            # Hardware safety drops valve/MOSFET/relay power and PWM to zero
             for name, out_cfg in self.cfg.outputs.items():
-                if out_cfg.kind != "servo":
+                if out_cfg.kind == "pwm":
+                    self.outputs[name] = 0
+                elif out_cfg.kind != "servo":
                     self.outputs[name] = False
 
     def set_sim_input_override(self, name: str, value: bool | None) -> None:
@@ -72,9 +76,26 @@ class IOControllerBridge:
             self.outputs[name] = angle
             return
 
+        if out_cfg.kind == "pwm":
+            await self.set_pwm_level(name, 100 if state else 0)
+            return
+
         effective = state if out_cfg.active_high else (not state)
         await ctrl.set_output(out_cfg.pin, effective)
         self.outputs[name] = state
+
+    async def set_pwm_level(self, name: str, level: int) -> None:
+        """PWM channel: 0..100 percent, sent to the controller as 0..255."""
+        if name not in self.cfg.outputs:
+            raise KeyError(f"Unknown PWM output: {name}")
+        out_cfg = self.cfg.outputs[name]
+        ctrl = self.marlin if out_cfg.controller == "marlin" else self.grbl
+        pct = max(0, min(100, int(level)))
+        value = int(round(pct * 255 / 100))
+        if not out_cfg.active_high:
+            value = 255 - value
+        await ctrl.set_pwm(out_cfg.pin, value)
+        self.outputs[name] = pct
 
     async def set_servo_angle(self, name: str, angle: int) -> None:
         if name not in self.cfg.outputs:

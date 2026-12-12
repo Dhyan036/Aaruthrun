@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { IconArrowLeft, IconArrowRight } from "../components/Icons";
+import { LimitsLivePanel } from "../components/LimitsLivePanel";
+import { SerialConsole } from "../components/SerialConsole";
 import { Panel } from "../components/Panel";
 import { Recipe, RecipeStep, useHmi } from "../store/hmiStore";
 import { axisUnit, feedToDisplay, formatDateTime, speedUnitLabel } from "../utils/format";
@@ -171,6 +173,43 @@ export const ManualScreen: React.FC = () => {
   };
 
   const disabled = !inManual || estopActive || busy;
+
+  // UNO Q relay (on/off) and PWM (0..100 %) channels, from machine.yaml.
+  const relayOutputs = Object.entries(config?.outputs ?? {}).filter(([, o]) => o.kind === "relay");
+  const pwmOutputs = Object.entries(config?.outputs ?? {}).filter(([, o]) => o.kind === "pwm");
+  const [pwmLevels, setPwmLevels] = useState<Record<string, number>>({});
+  const pwmEditing = useRef<Record<string, boolean>>({});
+
+  useEffect(() => {
+    setPwmLevels((prev) => {
+      const next: Record<string, number> = {};
+      for (const [name] of Object.entries(config?.outputs ?? {})) {
+        if (config?.outputs[name].kind !== "pwm") continue;
+        // Do not fight the slider while the user is dragging it.
+        next[name] = pwmEditing.current[name] ? prev[name] ?? 0 : Number(telemetry.outputs[name] ?? 0);
+      }
+      return next;
+    });
+  }, [telemetry.outputs, config]);
+
+  const relayOn = (name: string) => Boolean(telemetry.outputs[name]);
+
+  const setRelay = async (name: string, on: boolean) => {
+    try {
+      await apiCall("/manual/output", { method: "POST", body: { output: name, state: on } });
+    } catch {
+      // handled
+    }
+  };
+
+  const commitPwm = async (name: string, level: number) => {
+    pwmEditing.current[name] = false;
+    try {
+      await apiCall("/manual/output", { method: "POST", body: { output: name, level } });
+    } catch {
+      // handled
+    }
+  };
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "var(--gap)", height: "100%", minHeight: 0 }}>
@@ -484,6 +523,10 @@ export const ManualScreen: React.FC = () => {
             </div>
           </div>
 
+          <LimitsLivePanel />
+
+          <SerialConsole />
+
           <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <span style={{ fontSize: "14px", color: "var(--text-1)", fontWeight: 600 }}>Target program</span>
             <select value={targetProg} onChange={(e) => setTargetProg(e.target.value)}>
@@ -586,6 +629,90 @@ export const ManualScreen: React.FC = () => {
           </button>
         </Panel>
       </div>
+
+      {/* UNO Q relay board (5 channels) and PWM driver (3 channels) */}
+      {(relayOutputs.length > 0 || pwmOutputs.length > 0) && (
+        <Panel
+          title={`UNO Q Outputs — ${relayOutputs.length} Relays, ${pwmOutputs.length} PWM`}
+          right={<span style={{ fontSize: "13px", color: "var(--text-dim)" }}>{inManual ? "Manual control active" : "Enable manual jog to switch"}</span>}
+        >
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", opacity: inManual ? 1 : 0.55 }}>
+            {relayOutputs.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", alignItems: "stretch" }}>
+                {relayOutputs.map(([name, o]) => {
+                  const on = relayOn(name);
+                  return (
+                    <button
+                      key={name}
+                      disabled={disabled}
+                      onClick={() => setRelay(name, !on)}
+                      style={{ minHeight: "52px", minWidth: "150px", justifyContent: "space-between" }}
+                    >
+                      <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <span className="status-dot" style={{ background: on ? "var(--ok)" : "var(--idle)" }} />
+                        <span style={{ textAlign: "left" }}>
+                          <span style={{ display: "block", fontSize: "15px", fontWeight: 600 }}>{o.label}</span>
+                          <span className="mono" style={{ fontSize: "11px", color: "var(--text-dim)" }}>{o.pin_tag}</span>
+                        </span>
+                      </span>
+                      <span className="mono" style={{ fontSize: "14px", color: on ? "var(--ok)" : "var(--text-1)" }}>
+                        {on ? "ON" : "OFF"}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {pwmOutputs.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "12px", flex: 1, minWidth: "260px" }}>
+                {pwmOutputs.map(([name, o]) => (
+                  <div
+                    key={name}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                      minWidth: "180px",
+                      flex: 1,
+                      padding: "6px 10px",
+                      border: "1px solid var(--border)",
+                      borderRadius: "var(--radius-panel)",
+                      background: "var(--bg-2)",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                      <span style={{ fontSize: "15px", fontWeight: 600 }}>{o.label}</span>
+                      <span className="mono" style={{ fontSize: "15px", color: "var(--info)" }}>
+                        {pwmLevels[name] ?? 0}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      disabled={disabled}
+                      value={pwmLevels[name] ?? 0}
+                      onChange={(e) => {
+                        const level = Number(e.target.value);
+                        pwmEditing.current[name] = true;
+                        setPwmLevels((prev) => ({ ...prev, [name]: level }));
+                      }}
+                      onPointerUp={(e) => commitPwm(name, Number((e.target as HTMLInputElement).value))}
+                      onKeyUp={(e) => commitPwm(name, Number((e.target as HTMLInputElement).value))}
+                      style={{ width: "100%" }}
+                    />
+                    <span className="mono" style={{ fontSize: "11px", color: "var(--text-dim)" }}>
+                      {o.pin_tag}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Panel>
+      )}
     </div>
   );
 };

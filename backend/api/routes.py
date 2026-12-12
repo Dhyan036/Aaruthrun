@@ -53,6 +53,7 @@ class OutputReq(BaseModel):
     output: str
     state: bool | None = None
     angle: int | None = None
+    level: int | None = Field(default=None, ge=0, le=100, description="PWM level, 0..100 percent")
 
 
 class AckAlarmReq(BaseModel):
@@ -277,7 +278,7 @@ async def manual_jog(req: JogReq, engine: MachineEngine = Depends(get_engine)) -
 
 @router.post("/manual/output")
 async def manual_output(req: OutputReq, engine: MachineEngine = Depends(get_engine)) -> dict[str, Any]:
-    res = await engine.manual_output(req.output, req.state, req.angle)
+    res = await engine.manual_output(req.output, req.state, req.angle, req.level)
     return {"ok": True, **res}
 
 

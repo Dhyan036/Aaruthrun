@@ -22,7 +22,9 @@ Supported GRBL subset
     $$ / $I / $G / $#           settings / info dumps
     G90 G91 G92 G4              absolute / relative / offsets / dwell
     G0 G1 X.. Y.. Z.. A.. B.. C.. U.. F..   linear move (F in units/min)
-    M42 P<idx> S<0|255>         valve / MOSFET output on the MCU
+    M42 P0..P7 S<0|255>         valve / MOSFET output on the MCU
+    M42 P10..P14 S<0|255>       relay channel 0..4 (on above 127)
+    M42 P20..P22 S<0..255>      PWM channel 0..2, S is the duty level
     M280 P<idx> S<deg>          servo angle (7-ball gate)
     M400 M410 M112 M5           wait / quickstop / e-stop / laser off
     ?           status -> <Idle|MPos:x,y,z,a,b,c,u|FS:0,0|Pn:X>
@@ -51,6 +53,12 @@ N_AXES = len(AXIS_LETTERS)
 AXIS_INDEX = {letter: i for i, letter in enumerate(AXIS_LETTERS)}
 BANNER = "Grbl 1.1h ['$' for help]"
 
+# M42 P-index families.  Kept in step with firmware/unoq6 and machine.yaml.
+RELAY_BASE = 10
+N_RELAY = 5
+PWM_BASE = 20
+N_PWM = 3
+
 log = logging.getLogger("unoq-bridge")
 
 
@@ -67,6 +75,8 @@ class Mcu:
     def enable(self, on: bool) -> None: ...
     def limits(self) -> tuple[bool, ...]: ...
     def output(self, index: int, on: bool) -> None: ...
+    def relay(self, index: int, on: bool) -> None: ...
+    def pwm(self, index: int, value: int) -> None: ...
     def servo(self, degrees: int) -> None: ...
     def home(self, mask: int) -> None: ...
 
@@ -121,6 +131,16 @@ class RouterMcu(Mcu):
         reply = str(self._call("set_output", int(index), bool(on)))
         if not reply.startswith("ok"):
             raise McuOffline(f"output {index} rejected: {reply}")
+
+    def relay(self, index: int, on: bool) -> None:
+        reply = str(self._call("set_relay", int(index), bool(on)))
+        if not reply.startswith("ok"):
+            raise McuOffline(f"relay {index} rejected: {reply}")
+
+    def pwm(self, index: int, value: int) -> None:
+        reply = str(self._call("set_pwm", int(index), int(value)))
+        if not reply.startswith("ok"):
+            raise McuOffline(f"pwm {index} rejected: {reply}")
 
     def servo(self, degrees: int) -> None:
         # The UNO Q MCU engine has no servo pin; the Mega drives the gate.
@@ -313,6 +333,12 @@ class SerialMcu(Mcu):
         if not reply.startswith("ok"):
             raise McuOffline(f"output {index} rejected: {reply}")
 
+    def relay(self, index: int, on: bool) -> None:
+        raise McuOffline("relay channels live on the UNO Q; the Mega sketch has none")
+
+    def pwm(self, index: int, value: int) -> None:
+        raise McuOffline("PWM channels live on the UNO Q; the Mega sketch has none")
+
     def servo(self, degrees: int) -> None:
         reply = self._query(f"SV {int(degrees)}")
         if not reply.startswith("ok"):
@@ -339,6 +365,8 @@ class MockMcu(Mcu):
         self._enabled = True
         self._pins: dict[int, bool] = {}
         self._outputs: dict[int, bool] = {i: False for i in range(8)}
+        self._relays: dict[int, bool] = {i: False for i in range(5)}
+        self._pwm: dict[int, int] = {i: 0 for i in range(3)}
         self._servo = 15
 
     def move(self, steps: list[int], rate_steps_s: int) -> str:
@@ -395,6 +423,18 @@ class MockMcu(Mcu):
             raise McuOffline(f"output {index} out of range 0..7")
         with self._lock:
             self._outputs[int(index)] = bool(on)
+
+    def relay(self, index: int, on: bool) -> None:
+        if not 0 <= int(index) < 5:
+            raise McuOffline(f"relay {index} out of range 0..4")
+        with self._lock:
+            self._relays[int(index)] = bool(on)
+
+    def pwm(self, index: int, value: int) -> None:
+        if not 0 <= int(index) < 3:
+            raise McuOffline(f"pwm {index} out of range 0..2")
+        with self._lock:
+            self._pwm[int(index)] = max(0, min(255, int(value)))
 
     def servo(self, degrees: int) -> None:
         with self._lock:
@@ -617,17 +657,36 @@ class GrblSession:
                     continue
 
     async def _output(self, words: list[str]) -> str:
-        """GRBL M42 P<index> S<0|255>: valve or MOSFET output on the MCU."""
-        index = self._value(words, "P", -1.0)
+        """GRBL M42 P<index> S<0..255>.
+
+        The index selects the channel family:
+            0..7    valve / MOSFET output on the MCU
+            10..14  relay channel 0..4
+            20..22  PWM channel 0..2, S is the 0..255 level
+        Anything else is refused, so a wrong pin can never switch a relay.
+        """
+        index = int(self._value(words, "P", -1.0))
         if index < 0:
             return "error:20"
         value = self._value(words, "S", 0.0)
         try:
-            await self._call(self.mcu.output, int(index), value >= 128.0)
+            if RELAY_BASE <= index < RELAY_BASE + N_RELAY:
+                on = value >= 128.0
+                await self._call(self.mcu.relay, index - RELAY_BASE, on)
+                log.info("relay %d -> %s", index - RELAY_BASE, on)
+            elif PWM_BASE <= index < PWM_BASE + N_PWM:
+                level = max(0, min(255, int(round(value))))
+                await self._call(self.mcu.pwm, index - PWM_BASE, level)
+                log.info("pwm %d -> %d/255", index - PWM_BASE, level)
+            elif 0 <= index < 8:
+                await self._call(self.mcu.output, index, value >= 128.0)
+                log.info("output %d -> %s", index, value >= 128.0)
+            else:
+                log.warning("M42 P%d refused: no channel with that index", index)
+                return "error:20"
         except Exception as exc:  # noqa: BLE001 - engine rejected the output
             log.warning("output %s failed: %s", index, exc)
             return "error:20"
-        log.info("output %d -> %s", int(index), value >= 128.0)
         return ""
 
     async def _servo(self, words: list[str]) -> str:

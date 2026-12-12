@@ -3,7 +3,7 @@ machine:
   footprint_mm:
   - 700
   - 500
-  mode: sim
+  mode: real
   active_recipe: default
   engineer_pin: '1234'
   tablet_screen_size: TBD_TABLET_SCREEN_SIZE
@@ -16,14 +16,18 @@ machine:
 network:
   host: 0.0.0.0
   port: 8000
-  ws_rate_hz: 10.0
+  ws_rate_hz: 55.0
   uno_q_ip: TBD_UNO_Q_LAN_IP
   ssid: TBD_PRIVATE_ROUTER_SSID
 controllers:
   marlin:
-    enabled: false
-    serial_port: /dev/serial/by-id/TBD_MARLIN_BOARD_USB_ID
-    baudrate: 115200
+    # Real wiring: logical 48 (revolute 48) = X, 46 = Y, 45 = Z (two motors,
+    # Z1 and Z2, kept in step by the Marlin board), ring dispenser = E.
+    # The board did not answer M115 at 250000/115200/500000 on this port, so
+    # check the Marlin power and the SERIAL_PORT baud before blaming the HMI.
+    enabled: true
+    serial_port: /dev/serial/by-id/usb-FTDI_FT232R_USB_UART_AL03EGWB-if00-port0
+    baudrate: 250000
     timeout_s: 5.0
     reconnect_initial_s: 0.5
     reconnect_max_s: 10.0
@@ -33,7 +37,7 @@ controllers:
     board_model: TBD_MARLIN_BOARD_MODEL
   grbl:
     enabled: true
-    serial_port: socket://127.0.0.1:8890
+    serial_port: socket://127.0.0.1:8891
     baudrate: 115200
     timeout_s: 5.0
     reconnect_initial_s: 0.5
@@ -45,11 +49,13 @@ controllers:
       serial
 axes:
   dispenser_arm:
+    # Ring dispenser: Marlin extruder (E). It has no CAD body, so the 3D twin
+    # does not draw it; the motor still takes real moves.
     label: Ring Dispenser Arm
     subsystem: dispenser
-    controller: grbl
-    physical_axis: Y
-    hardware_tag: TBD_MOTOR_SPEC_DISPENSER
+    controller: marlin
+    physical_axis: E
+    hardware_tag: MARLIN_EXTRUDER_RING_DISPENSER
     units: deg
     steps_per_mm: 80.0
     max_travel: 360.0
@@ -61,11 +67,12 @@ axes:
       max_feed: 6000.0
     sim_speed_scale: 1.0
   transfer_x:
+    # GRBL X -> slider 44
     label: Linear Transfer Shuttle
     subsystem: transfer
     controller: grbl
     physical_axis: X
-    hardware_tag: TBD_MOTOR_SPEC_TRANSFER_X
+    hardware_tag: GRBL_X_SLIDER_44
     units: mm
     steps_per_mm: 80.0
     max_travel: 620.0
@@ -93,11 +100,12 @@ axes:
       max_feed: 5000.0
     sim_speed_scale: 1.0
   gripper_y:
+    # Marlin Y -> slider 46
     label: Spacer Gripper Y
     subsystem: gripper
-    controller: grbl
-    physical_axis: A
-    hardware_tag: TBD_MOTOR_SPEC_GRIPPER_Y
+    controller: marlin
+    physical_axis: Y
+    hardware_tag: MARLIN_Y_SLIDER_46
     units: mm
     steps_per_mm: 80.0
     max_travel: 250.0
@@ -109,11 +117,13 @@ axes:
       max_feed: 8000.0
     sim_speed_scale: 1.0
   gripper_z:
-    label: Spacer Gripper Z
+    # Marlin Z -> slider 45. Slider 45 carries two motors, Z1 and Z2, wired on
+    # the Marlin board so both turn together. One move command drives the pair.
+    label: Spacer Gripper Z (Z1+Z2)
     subsystem: gripper
-    controller: grbl
-    physical_axis: B
-    hardware_tag: TBD_MOTOR_SPEC_GRIPPER_Z
+    controller: marlin
+    physical_axis: Z
+    hardware_tag: MARLIN_Z1_Z2_SLIDER_45
     units: mm
     steps_per_mm: 400.0
     max_travel: 120.0
@@ -125,11 +135,12 @@ axes:
       max_feed: 4000.0
     sim_speed_scale: 1.0
   pick_place_arm:
+    # Marlin X -> revolute 48
     label: Pick and Place Arm
     subsystem: transfer
-    controller: grbl
-    physical_axis: C
-    hardware_tag: TBD_MOTOR_SPEC_PICK_PLACE_ARM
+    controller: marlin
+    physical_axis: X
+    hardware_tag: MARLIN_X_REVOLUTE_48
     units: deg
     steps_per_mm: 80.0
     max_travel: 180.0
@@ -141,11 +152,12 @@ axes:
       max_feed: 4000.0
     sim_speed_scale: 1.0
   rail_2_x:
+    # GRBL Y -> slider 50
     label: Second Rail Indexer
     subsystem: transfer
     controller: grbl
-    physical_axis: U
-    hardware_tag: TBD_MOTOR_SPEC_RAIL_2
+    physical_axis: Y
+    hardware_tag: GRBL_Y_SLIDER_50
     units: mm
     steps_per_mm: 80.0
     max_travel: 300.0
@@ -182,9 +194,12 @@ outputs:
     open_angle: 90
     travel_time_s: 0.25
   valve_press:
-    label: Pneumatic Press Cylinder
+    # Slider 47: one solenoid valve. It is spring return, so a 0 drops it back
+    # and no second pin is used.
+    label: Pneumatic Press Cylinder (Slider 47, spring return)
     subsystem: press
     kind: valve
+    spring_return: true
     controller: grbl
     pin: 2
     pin_tag: MEGA_OUT_D24
@@ -253,6 +268,111 @@ outputs:
     closed_angle: 15
     open_angle: 95
     travel_time_s: 0.25
+  # --- UNO Q relay board: 5 channels, driven through M42 P10..P14 ----------
+  # The bridge maps P10..P14 to relay channel 0..4 and the sketch drives
+  # UNO Q A1 A2 A3 D40 D41.  Edit pin_tag to match your relay board wiring.
+  relay_1:
+    label: Relay 1 (spare)
+    subsystem: aux
+    kind: relay
+    controller: grbl
+    pin: 10
+    pin_tag: UNOQ_RELAY_1_A1
+    cylinder_spec: TBD_RELAY_BOARD_5CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  relay_2:
+    label: Relay 2 (spare)
+    subsystem: aux
+    kind: relay
+    controller: grbl
+    pin: 11
+    pin_tag: UNOQ_RELAY_2_A2
+    cylinder_spec: TBD_RELAY_BOARD_5CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  relay_3:
+    label: Relay 3 (spare)
+    subsystem: aux
+    kind: relay
+    controller: grbl
+    pin: 12
+    pin_tag: UNOQ_RELAY_3_A3
+    cylinder_spec: TBD_RELAY_BOARD_5CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  relay_4:
+    label: Relay 4 (spare)
+    subsystem: aux
+    kind: relay
+    controller: grbl
+    pin: 13
+    pin_tag: UNOQ_RELAY_4_D40
+    cylinder_spec: TBD_RELAY_BOARD_5CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  relay_5:
+    label: Relay 5 (spare)
+    subsystem: aux
+    kind: relay
+    controller: grbl
+    pin: 14
+    pin_tag: UNOQ_RELAY_5_D41
+    cylinder_spec: TBD_RELAY_BOARD_5CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  # --- UNO Q PWM: 3 channels, driven through M42 P20..P22 ------------------
+  # The bridge maps P20..P22 to PWM channel 0..2 (0..255 level) and the
+  # sketch uses the UNO Q hardware PWM pins D3 D5 D6 (500 Hz, 8-bit).  The
+  # steppers run on the Marlin / MKS board, so those pins carry no motion
+  # signal; the fallback step engine moved X DIR, Y DIR and Z STEP to D37
+  # D38 D39 to keep them free.
+  pwm_1:
+    label: PWM 1 (spare)
+    subsystem: aux
+    kind: pwm
+    controller: grbl
+    pin: 20
+    pin_tag: UNOQ_PWM_1_D3
+    cylinder_spec: TBD_PWM_DRIVER_3CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  pwm_2:
+    label: PWM 2 (spare)
+    subsystem: aux
+    kind: pwm
+    controller: grbl
+    pin: 21
+    pin_tag: UNOQ_PWM_2_D5
+    cylinder_spec: TBD_PWM_DRIVER_3CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
+  pwm_3:
+    label: PWM 3 (spare)
+    subsystem: aux
+    kind: pwm
+    controller: grbl
+    pin: 22
+    pin_tag: UNOQ_PWM_3_D6
+    cylinder_spec: TBD_PWM_DRIVER_3CH
+    active_high: true
+    closed_angle: 0
+    open_angle: 100
+    travel_time_s: 0.0
 inputs:
   estop:
     label: Hardware E-Stop Loop

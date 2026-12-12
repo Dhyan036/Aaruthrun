@@ -182,7 +182,7 @@ export interface MachineConfigData {
     {
       label: string;
       subsystem: string;
-      kind: "valve" | "mosfet" | "servo";
+      kind: "valve" | "mosfet" | "servo" | "relay" | "pwm";
       controller: string;
       pin: number;
       pin_tag: string;
@@ -249,7 +249,7 @@ const INITIAL_STATE: TelemetryState = {
     pause_remaining: 0,
     pause_total: 0,
     mode: "AUTO",
-    sim_mode: true,
+    sim_mode: false,
     recipe: "default",
     homed: false,
     last_error: null,
@@ -344,25 +344,67 @@ export const HmiProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       path: string,
       opts?: { method?: string; body?: unknown; silent?: boolean }
     ): Promise<T> => {
-      const method = opts?.method ?? "GET";
-      const res = await fetch(path, {
-        method,
-        headers: opts?.body !== undefined ? { "Content-Type": "application/json" } : undefined,
-        body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      });
-      const text = await res.text();
-      let json: Record<string, unknown> = {};
-      try {
-        json = text ? JSON.parse(text) : {};
-      } catch {
-        json = { detail: text };
+      const method = (opts?.method ?? "GET").toUpperCase();
+      const command = method !== "GET" && method !== "HEAD";
+      const attempts = command ? 3 : 1;
+
+      const headers: Record<string, string> = {};
+      if (opts?.body !== undefined) headers["Content-Type"] = "application/json";
+      if (command) {
+        // One id for every try of one command. The server replays the first
+        // answer, so a retry never runs the command twice.
+        headers["X-Request-Id"] =
+          typeof crypto !== "undefined" && "randomUUID" in crypto
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
       }
-      if (!res.ok) {
-        const msg = String(json.detail ?? `Request failed (${res.status})`);
-        if (!opts?.silent) pushFeedback("alarm", msg);
-        throw new Error(msg);
+
+      for (let attempt = 1; ; attempt++) {
+        let res: Response;
+        try {
+          const controller = new AbortController();
+          const timer = window.setTimeout(() => controller.abort(), 6000);
+          try {
+            res = await fetch(path, {
+              method,
+              headers,
+              body: opts?.body !== undefined ? JSON.stringify(opts.body) : undefined,
+              signal: controller.signal,
+            });
+          } finally {
+            window.clearTimeout(timer);
+          }
+        } catch (err) {
+          const reason =
+            (err as Error).name === "AbortError" ? "no answer (timeout)" : (err as Error).message;
+          if (attempt < attempts) {
+            if (!opts?.silent) {
+              pushFeedback("warn", `Command not acknowledged — retry ${attempt} of ${attempts - 1} (${reason})`);
+            }
+            await new Promise((resolve) => window.setTimeout(resolve, 300 * attempt));
+            continue;
+          }
+          if (!opts?.silent) pushFeedback("alarm", `Command not confirmed: ${reason}`);
+          throw err instanceof Error ? err : new Error(reason);
+        }
+
+        const text = await res.text();
+        let json: Record<string, unknown> = {};
+        try {
+          json = text ? JSON.parse(text) : {};
+        } catch {
+          json = { detail: text };
+        }
+        if (!res.ok) {
+          const msg = String(json.detail ?? `Request failed (${res.status})`);
+          if (!opts?.silent) pushFeedback("alarm", msg);
+          throw new Error(msg);
+        }
+        if (attempt > 1 && !opts?.silent) {
+          pushFeedback("ok", `Command acknowledged after retry ${attempt - 1}`);
+        }
+        return json as T;
       }
-      return json as T;
     },
     [pushFeedback]
   );

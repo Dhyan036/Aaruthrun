@@ -1199,6 +1199,8 @@ export const RecipeIoScreen: React.FC = () => {
                         disabled={!inManual}
                         onClick={() => {
                           if (isBool) toggleOutput(key, !on);
+                          else if (outCfg?.kind === "pwm")
+                            apiCall("/manual/output", { method: "POST", body: { output: key, level: on ? 0 : 100 } });
                           else apiCall("/manual/output", { method: "POST", body: { output: key, angle: on ? 15 : 95 } });
                         }}
                         style={{
@@ -1217,7 +1219,7 @@ export const RecipeIoScreen: React.FC = () => {
 
                         <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
                           <span className="mono" style={{ fontSize: "15px", color: on ? "var(--info)" : "var(--text-1)" }}>
-                            {isBool ? (on ? "ON" : "OFF") : `${val}°`}
+                            {isBool ? (on ? "ON" : "OFF") : outCfg?.kind === "pwm" ? `${val}%` : `${val}°`}
                           </span>
                           <span
                             className="status-dot"

@@ -12,8 +12,9 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from backend.api.idempotency import IdempotencyMiddleware
 from backend.api.routes import router
-from backend.api.ws import WsHub
+from backend.api.ws import WsHub, limits_endpoint, serial_endpoint
 from backend.core.config import ConfigManager, REPO_ROOT
 from backend.core.recipes import RecipeManager, RecipeValidationError
 from backend.core.state_machine import (
@@ -76,12 +77,22 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # Retried commands carry X-Request-Id, so a lost reply never runs a command twice.
+    app.add_middleware(IdempotencyMiddleware)
 
     app.include_router(router)
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket) -> None:
         await ws_hub.handle_client(websocket)
+
+    @app.websocket("/ws/limits")
+    async def websocket_limits(websocket: WebSocket) -> None:
+        await limits_endpoint(websocket, engine, rate_hz=25.0)
+
+    @app.websocket("/ws/serial")
+    async def websocket_serial(websocket: WebSocket) -> None:
+        await serial_endpoint(websocket, engine, rate_hz=10.0)
 
     images_dir = config_mgr.resolve_path(config_mgr.config.logging.images_dir)
     images_dir.mkdir(parents=True, exist_ok=True)

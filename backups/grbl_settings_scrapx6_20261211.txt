@@ -1,0 +1,59 @@
+# GRBL settings backup — old scrapX6 profile
+# Taken: 2026-12-11, from the UNO Q board (swarmiji, 10.123.4.128)
+# Port:  /dev/ttyACM0 (Arduino Mega 2560, USB CDC) @ 115200 8N1
+# Method: read-only queries. Only $$, $I and $G were sent. No setting was written.
+#
+# Firmware: [VER:1.2h.20220109:]
+# Axes:     [AXS:6:XYZABC]
+# Options:  [OPT:VNMGH,35,255,0]
+# Modal:    [GC:G0 G54 G17 G21 G90 G94 M5 M9 T0 F0 S0]
+#
+# To restore: open the port with a GRBL sender and send each line below once.
+# Do not add "$<n>=<value>" lines that are not in this file.
+
+$0=10
+$1=5
+$2=0
+$3=4
+$4=0
+$5=0
+$6=0
+$10=1
+$11=0.020
+$12=0.002
+$13=0
+$20=0
+$21=0
+$22=0
+$23=0
+$24=25.000
+$25=250.000
+$26=250
+$27=5.000
+$30=12000
+$31=550
+$32=0
+$100=21.600
+$101=93.889
+$102=16.304
+$103=16.556
+$104=7.639
+$105=5.689
+$110=1000.000
+$111=300.000
+$112=2000.000
+$113=3000.000
+$114=3500.000
+$115=4400.000
+$120=8.000
+$121=6.000
+$122=12.000
+$123=100.000
+$124=75.000
+$125=50.000
+$130=400.000
+$131=200.000
+$132=200.000
+$133=360.000
+$134=180.000
+$135=50.000

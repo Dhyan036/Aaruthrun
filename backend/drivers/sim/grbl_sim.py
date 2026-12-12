@@ -254,6 +254,10 @@ class SimGrblController(Controller):
         self._digital_out[int(pin)] = bool(value)
         self._log("TX", f"M42 P{pin} S{255 if value else 0}")
 
+    async def set_pwm(self, pin: int, value: int) -> None:
+        self._digital_out[int(pin)] = max(0, min(255, int(value)))
+        self._log("TX", f"M42 P{pin} S{max(0, min(255, int(value)))}")
+
     async def set_servo(self, index: int, angle: int) -> None:
         self._servo[int(index)] = max(0, min(180, int(angle)))
         self._log("TX", f"M280 P{index} S{self._servo[int(index)]}")
